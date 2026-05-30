@@ -1,0 +1,952 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>🪂 飞行员跳伞救援 — 数学小游戏</title>
+<style>
+  :root { color-scheme: light; }
+
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  body {
+    background: #1a3a5c;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    height: 100vh;
+    height: 100dvh;
+    overflow: hidden;
+    font-family: 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+
+  canvas {
+    display: block;
+    border-radius: 16px;
+    box-shadow: 0 8px 40px rgba(0,0,0,0.35);
+    max-width: 100vw;
+    max-height: calc(100vh - 10px);
+  }
+
+  #ui-layer {
+    position: fixed;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 12px 20px 24px;
+    pointer-events: none;
+    z-index: 10;
+  }
+
+  #answer-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    pointer-events: auto;
+    background: rgba(255,255,255,0.92);
+    border-radius: 50px;
+    padding: 8px 8px 8px 24px;
+    box-shadow: 0 4px 20px rgba(0,0,0,0.18);
+    backdrop-filter: blur(10px);
+  }
+
+  #answer-row label {
+    font-size: 18px;
+    font-weight: 700;
+    color: #3a3a5c;
+    white-space: nowrap;
+  }
+
+  #answer-input {
+    width: 90px;
+    height: 48px;
+    border: 3px solid #ddd;
+    border-radius: 30px;
+    text-align: center;
+    font-size: 26px;
+    font-weight: 700;
+    color: #333;
+    outline: none;
+    transition: border-color 0.2s;
+    -moz-appearance: textfield;
+  }
+  #answer-input::-webkit-inner-spin-button,
+  #answer-input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+  #answer-input:focus { border-color: #FF6B6B; }
+
+  #answer-input.shake {
+    animation: shake 0.4s ease;
+  }
+
+  @keyframes shake {
+    0%, 100% { transform: translateX(0); }
+    20% { transform: translateX(-8px); }
+    40% { transform: translateX(8px); }
+    60% { transform: translateX(-6px); }
+    80% { transform: translateX(6px); }
+  }
+
+  #submit-btn {
+    height: 48px;
+    padding: 0 24px;
+    border: none;
+    border-radius: 30px;
+    background: linear-gradient(135deg, #FF6B6B, #ee5a24);
+    color: white;
+    font-size: 18px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: transform 0.15s, box-shadow 0.15s;
+    box-shadow: 0 4px 12px rgba(255,107,107,0.4);
+    white-space: nowrap;
+  }
+  #submit-btn:hover { transform: scale(1.05); }
+  #submit-btn:active { transform: scale(0.96); }
+  #submit-btn:disabled {
+    background: #ccc;
+    box-shadow: none;
+    cursor: default;
+    transform: none;
+  }
+
+  @media (max-width: 500px) {
+    #answer-row { padding: 6px 6px 6px 16px; gap: 8px; }
+    #answer-row label { font-size: 15px; }
+    #answer-input { width: 72px; height: 42px; font-size: 22px; }
+    #submit-btn { height: 42px; padding: 0 18px; font-size: 16px; }
+  }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<div id="ui-layer">
+  <div id="answer-row">
+    <label>🔢 答案：</label>
+    <input type="number" id="answer-input" inputmode="numeric" autocomplete="off" placeholder="?">
+    <button id="submit-btn">🚤 救援！</button>
+  </div>
+</div>
+
+<script>
+(function() {
+
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const input = document.getElementById('answer-input');
+const submitBtn = document.getElementById('submit-btn');
+
+// ── responsive sizing ──────────────────────────────────
+function resize() {
+  const W = Math.min(window.innerWidth - 16, 620);
+  const H = Math.min(window.innerHeight - 100, 820);
+  canvas.width = W;
+  canvas.height = H;
+}
+resize();
+window.addEventListener('resize', resize);
+
+const W = () => canvas.width;
+const H = () => canvas.height;
+
+// ── game state ─────────────────────────────────────────
+let score = 0;
+let combo = 0;
+
+const FALLING = 'falling';
+const RESCUING = 'rescuing';
+const SUCCESS = 'success';
+const SPLASH = 'splash';
+let state = FALLING;
+
+// pilot position (ratio 0..1 of sky area)
+let pilotRatio = 0.08;
+const FALL_SPEED = 0.0018;  // per frame, reaches ocean in ~90 seconds — plenty of time for kids
+
+let swayTimer = 0;
+let problem = null;
+let boat = { x: -300, targetX: 0, speed: 0 };
+let particles = [];
+let message = { text: '', timer: 0, color: '#333' };
+let splashTimer = 0;
+let stars = []; // floating celebration stars
+
+// ── audio helpers (Web Audio API) ──────────────────────
+let audioCtx = null;
+function getAudio() {
+  if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  return audioCtx;
+}
+
+function playBeep(freq, duration, type = 'sine', vol = 0.12) {
+  try {
+    const a = getAudio();
+    const osc = a.createOscillator();
+    const gain = a.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, a.currentTime);
+    gain.gain.setValueAtTime(vol, a.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, a.currentTime + duration);
+    osc.connect(gain).connect(a.destination);
+    osc.start();
+    osc.stop(a.currentTime + duration);
+  } catch(e) {}
+}
+
+function sfxCorrect() {
+  playBeep(523, 0.12, 'sine', 0.1);
+  setTimeout(() => playBeep(659, 0.12, 'sine', 0.1), 100);
+  setTimeout(() => playBeep(784, 0.2, 'sine', 0.12), 200);
+}
+
+function sfxWrong() {
+  playBeep(200, 0.25, 'triangle', 0.08);
+}
+
+function sfxRescue() {
+  const notes = [523, 659, 784, 1047];
+  notes.forEach((f, i) => setTimeout(() => playBeep(f, 0.18, 'sine', 0.1), i * 120));
+}
+
+function sfxSplash() {
+  playBeep(150, 0.5, 'sawtooth', 0.04);
+}
+
+// ── problem generator ──────────────────────────────────
+function generateProblem() {
+  // 10以内加减法
+  const isAdd = Math.random() > 0.45;
+  if (isAdd) {
+    let a = Math.floor(Math.random() * 9) + 1;
+    let bMax = 10 - a;
+    if (bMax < 1) { a = 5; }
+    let b = Math.floor(Math.random() * (10 - a)) + 1;
+    return { a, b, op: '+', answer: a + b };
+  } else {
+    let a = Math.floor(Math.random() * 8) + 3; // 3..10
+    let b = Math.floor(Math.random() * (a - 1)) + 1; // 1..a-1
+    return { a, b, op: '−', answer: a - b };
+  }
+}
+
+function newRound() {
+  problem = generateProblem();
+  pilotRatio = 0.06 + Math.random() * 0.04;
+  state = FALLING;
+  boat.x = -300;
+  boat.speed = 0;
+  particles = [];
+  stars = [];
+  message = { text: '', timer: 0, color: '#333' };
+  splashTimer = 0;
+  input.value = '';
+  input.disabled = false;
+  submitBtn.disabled = false;
+  input.focus();
+}
+
+// ── drawing helpers ────────────────────────────────────
+function skyColor(ratio) {
+  // gradient: top is bright sky, bottom is lighter
+  const r = Math.round(135 + ratio * 40);
+  const g = Math.round(206 + ratio * 20);
+  const b = Math.round(235 + ratio * 15);
+  return `rgb(${r},${g},${b})`;
+}
+
+function drawCloud(x, y, size) {
+  ctx.fillStyle = 'rgba(255,255,255,0.85)';
+  ctx.beginPath();
+  const r = size * 0.35;
+  ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.arc(x - size * 0.3, y + size * 0.05, r * 0.7, 0, Math.PI * 2);
+  ctx.arc(x + size * 0.35, y + size * 0.03, r * 0.75, 0, Math.PI * 2);
+  ctx.arc(x + size * 0.1, y - r * 0.5, r * 0.82, 0, Math.PI * 2);
+  ctx.arc(x - size * 0.12, y - r * 0.4, r * 0.7, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function drawParachute(px, py, sway) {
+  const cw = W();
+  const ch = H();
+  const cx = cw * 0.45;
+  const cy = py;
+  const pw = 130;
+  const ph = 55;
+
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(0);
+
+  // canopy — coloured segments
+  const segs = 6;
+  const segColors = ['#FF6B6B', '#FFE66D', '#4ECDC4', '#FF6B6B', '#FFE66D', '#4ECDC4'];
+  for (let i = 0; i < segs; i++) {
+    const sa = Math.PI + (Math.PI / segs) * i;
+    const ea = Math.PI + (Math.PI / segs) * (i + 1);
+    ctx.beginPath();
+    ctx.ellipse(0, 0, pw / 2, ph, 0, sa, ea);
+    ctx.fillStyle = segColors[i];
+    ctx.fill();
+    ctx.strokeStyle = '#e0e0e0';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+  }
+
+  // canopy border
+  ctx.beginPath();
+  ctx.ellipse(0, 0, pw / 2, ph, 0, Math.PI, Math.PI * 2);
+  ctx.strokeStyle = '#bbb';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  // problem sign on the canopy
+  if (problem) {
+    const signW = 80;
+    const signH = 36;
+    const signY = -8;
+    ctx.fillStyle = '#FFFEF5';
+    ctx.strokeStyle = '#F4A460';
+    ctx.lineWidth = 3;
+    ctx.lineJoin = 'round';
+    roundRect(-signW / 2, signY - signH / 2, signW, signH, 10);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#333';
+    ctx.font = 'bold 22px "PingFang SC","Microsoft YaHei",sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(`${problem.a} ${problem.op} ${problem.b} = ?`, 0, signY);
+  }
+
+  // strings — 6 strings from canopy edge to pilot
+  const pilotTop = 78;
+  ctx.strokeStyle = '#888';
+  ctx.lineWidth = 1;
+  const attachPoints = [-pw * 0.42, -pw * 0.22, pw * 0.22, pw * 0.42];
+  const pilotPoints = [-14, -5, 5, 14];
+  for (let i = 0; i < 4; i++) {
+    ctx.beginPath();
+    ctx.moveTo(attachPoints[i], ph - 3);
+    ctx.lineTo(pilotPoints[i], pilotTop);
+    ctx.stroke();
+  }
+
+  ctx.restore();
+
+  return { cx, cy, pilotTop };
+}
+
+function drawPilot(x, y) {
+  ctx.save();
+  ctx.translate(x, y);
+
+  // body (jumpsuit)
+  ctx.fillStyle = '#2E7D32';
+  roundRect(-12, 10, 24, 32, 6);
+  ctx.fill();
+
+  // belt
+  ctx.fillStyle = '#5D4037';
+  ctx.fillRect(-13, 24, 26, 5);
+
+  // arms
+  ctx.fillStyle = '#2E7D32';
+  roundRect(-20, 14, 8, 16, 4);
+  ctx.fill();
+  roundRect(12, 14, 8, 16, 4);
+  ctx.fill();
+
+  // hands (skin)
+  ctx.fillStyle = '#FFD0A0';
+  ctx.beginPath();
+  ctx.arc(-16, 32, 5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(16, 32, 5, 0, Math.PI * 2);
+  ctx.fill();
+
+  // legs
+  ctx.fillStyle = '#2E7D32';
+  roundRect(-10, 40, 10, 16, 4);
+  ctx.fill();
+  roundRect(0, 40, 10, 16, 4);
+  ctx.fill();
+
+  // boots
+  ctx.fillStyle = '#3E2723';
+  roundRect(-12, 50, 14, 8, 4);
+  ctx.fill();
+  roundRect(-2, 50, 14, 8, 4);
+  ctx.fill();
+
+  // head
+  ctx.fillStyle = '#FFD0A0';
+  ctx.beginPath();
+  ctx.arc(0, 2, 14, 0, Math.PI * 2);
+  ctx.fill();
+
+  // helmet
+  ctx.fillStyle = '#E8E8E8';
+  ctx.beginPath();
+  ctx.arc(0, -2, 16, Math.PI, Math.PI * 2);
+  ctx.lineTo(10, 6);
+  ctx.arc(0, 2, 14, -0.3, 0.8);
+  ctx.closePath();
+  ctx.fill();
+  ctx.strokeStyle = '#999';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  // goggles
+  ctx.fillStyle = '#FFF';
+  ctx.strokeStyle = '#555';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.ellipse(-6, -1, 8, 6, 0.1, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.ellipse(6, -1, 8, 6, -0.1, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // goggle shine
+  ctx.fillStyle = '#87CEEB80';
+  ctx.beginPath();
+  ctx.arc(-3, -2, 4, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(9, -2, 4, 0, Math.PI * 2);
+  ctx.fill();
+
+  // smile
+  ctx.strokeStyle = '#C97D5A';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.arc(0, 4, 5, 0.2, Math.PI - 0.2);
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+function drawBoat(x, by) {
+  ctx.save();
+  ctx.translate(x, by);
+
+  // hull
+  ctx.fillStyle = '#E74C3C';
+  ctx.beginPath();
+  ctx.moveTo(-55, 20);
+  ctx.lineTo(55, 20);
+  ctx.lineTo(42, 10);
+  ctx.lineTo(-42, 10);
+  ctx.closePath();
+  ctx.fill();
+  ctx.strokeStyle = '#B03A2E';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  // hull stripe
+  ctx.fillStyle = '#FFF';
+  ctx.fillRect(-50, 14, 100, 5);
+  ctx.strokeStyle = '#B03A2E';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(-50, 14, 100, 5);
+
+  // cabin
+  ctx.fillStyle = '#FFFEF5';
+  roundRect(-18, -8, 36, 22, 6);
+  ctx.fill();
+  ctx.strokeStyle = '#B03A2E';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  // cabin window
+  ctx.fillStyle = '#87CEEB';
+  ctx.beginPath();
+  ctx.arc(0, -2, 8, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#B03A2E';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  // flag pole
+  ctx.strokeStyle = '#555';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(32, -6);
+  ctx.lineTo(32, -38);
+  ctx.stroke();
+
+  // flag
+  ctx.fillStyle = '#FF6B6B';
+  ctx.beginPath();
+  ctx.moveTo(32, -36);
+  ctx.lineTo(52, -29);
+  ctx.lineTo(32, -22);
+  ctx.closePath();
+  ctx.fill();
+
+  // "RESCUE" text on hull
+  ctx.fillStyle = '#FFF';
+  ctx.font = 'bold 10px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('救援', 0, 30);
+
+  // propeller / water splash indicator
+  ctx.fillStyle = 'rgba(255,255,255,0.6)';
+  for (let i = -1; i <= 1; i += 2) {
+    ctx.beginPath();
+    ctx.arc(50 * i, 30, 6, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.restore();
+}
+
+function drawOcean() {
+  const ch = H();
+  const cw = W();
+  const oceanTop = ch * 0.78;
+
+  // ocean gradient
+  const grad = ctx.createLinearGradient(0, oceanTop, 0, ch);
+  grad.addColorStop(0, '#4DA8DA');
+  grad.addColorStop(0.3, '#3498DB');
+  grad.addColorStop(1, '#1A5276');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, oceanTop, cw, ch - oceanTop);
+
+  // waves
+  ctx.strokeStyle = 'rgba(255,255,255,0.25)';
+  ctx.lineWidth = 2;
+  for (let row = 0; row < 4; row++) {
+    const wy = oceanTop + 8 + row * 16;
+    ctx.beginPath();
+    for (let x = -20; x < cw + 20; x += 3) {
+      const y = wy + Math.sin(x * 0.04 + row * 1.5 + performance.now() * 0.002) * 5;
+      if (x === -20) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  }
+
+  // lighter wave highlights
+  ctx.strokeStyle = 'rgba(255,255,255,0.12)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  const wy2 = oceanTop + 4;
+  for (let x = -20; x < cw + 20; x += 3) {
+    const y = wy2 + Math.sin(x * 0.05 - performance.now() * 0.0015) * 4;
+    if (x === -20) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  }
+  ctx.stroke();
+
+  return oceanTop;
+}
+
+function drawSun() {
+  const x = W() * 0.82;
+  const y = H() * 0.10;
+  const r = 38;
+
+  // glow
+  const glow = ctx.createRadialGradient(x, y, r * 0.5, x, y, r * 2);
+  glow.addColorStop(0, 'rgba(255,240,200,0.7)');
+  glow.addColorStop(0.5, 'rgba(255,220,150,0.2)');
+  glow.addColorStop(1, 'rgba(255,200,100,0)');
+  ctx.fillStyle = glow;
+  ctx.beginPath();
+  ctx.arc(x, y, r * 2, 0, Math.PI * 2);
+  ctx.fill();
+
+  // sun body
+  ctx.fillStyle = '#FFEAA7';
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.fill();
+
+  // face
+  ctx.fillStyle = '#F8C102';
+  ctx.beginPath();
+  ctx.arc(x - 6, y - 6, 5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(x + 6, y - 6, 5, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.strokeStyle = '#E67E22';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(x, y + 4, 10, 0.3, Math.PI - 0.3);
+  ctx.stroke();
+}
+
+function drawStars() {
+  for (const s of stars) {
+    const alpha = Math.min(1, s.timer / 0.3) * Math.max(0, 1 - s.timer / 1.5);
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.translate(s.x, s.y);
+    ctx.rotate(s.timer * 3);
+    ctx.fillStyle = s.color;
+    ctx.beginPath();
+    drawStar(0, 0, s.size, s.size * 0.4, 5);
+    ctx.fill();
+    ctx.restore();
+  }
+}
+
+function drawStar(cx, cy, outerR, innerR, points) {
+  const step = Math.PI / points;
+  for (let i = 0; i < points * 2; i++) {
+    const r = i % 2 === 0 ? outerR : innerR;
+    const a = i * step - Math.PI / 2;
+    const x = cx + Math.cos(a) * r;
+    const y = cy + Math.sin(a) * r;
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  }
+  ctx.closePath();
+}
+
+function roundRect(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.arcTo(x + w, y, x + w, y + r, r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.arcTo(x + w, y + h, x + w - r, y + h, r);
+  ctx.lineTo(x + r, y + h);
+  ctx.arcTo(x, y + h, x, y + h - r, r);
+  ctx.lineTo(x, y + r);
+  ctx.arcTo(x, y, x + r, y, r);
+  ctx.closePath();
+}
+
+function addParticles(x, y, count, color) {
+  for (let i = 0; i < count; i++) {
+    const angle = Math.random() * Math.PI * 2;
+    const speed = 2 + Math.random() * 5;
+    particles.push({
+      x, y,
+      vx: Math.cos(angle) * speed,
+      vy: Math.sin(angle) * speed - 2,
+      life: 1,
+      decay: 0.015 + Math.random() * 0.03,
+      size: 3 + Math.random() * 5,
+      color
+    });
+  }
+}
+
+function addStars(x, y) {
+  const colors = ['#FFD700', '#FF6B6B', '#4ECDC4', '#FFE66D', '#A8E6CF', '#FF8C94'];
+  for (let i = 0; i < 8; i++) {
+    stars.push({
+      x: x + (Math.random() - 0.5) * 80,
+      y: y + (Math.random() - 0.5) * 60,
+      size: 8 + Math.random() * 14,
+      color: colors[Math.floor(Math.random() * colors.length)],
+      timer: 0
+    });
+  }
+}
+
+// ── main game update ───────────────────────────────────
+function update(dt) {
+  const ch = H();
+  const oceanTop = ch * 0.78;
+
+  // update sway
+  swayTimer += dt * 0.25;
+
+  // update pilot position
+  if (state === FALLING) {
+    pilotRatio += FALL_SPEED * dt * 60 / 1000;
+    if (pilotRatio >= 1.0) {
+      // pilot reached ocean — lenient: splash and restart
+      pilotRatio = 1.0;
+      state = SPLASH;
+      splashTimer = 0;
+      sfxSplash();
+      message = { text: '😅 没关系，再试一次！', timer: 2.0, color: '#555' };
+    }
+  }
+
+  if (state === SPLASH) {
+    splashTimer += dt / 1000;
+    if (splashTimer > 2.2) {
+      newRound();
+    }
+  }
+
+  // update boat
+  if (state === RESCUING) {
+    const pilotX = W() * 0.45;
+    boat.targetX = pilotX - 30;
+    const dx = boat.targetX - boat.x;
+    boat.speed += dx * 0.015;
+    boat.speed *= 0.9;
+    boat.x += boat.speed;
+
+    // check if boat reached pilot
+    if (Math.abs(boat.x - boat.targetX) < 5 && Math.abs(boat.speed) < 1) {
+      // rescue complete!
+      state = SUCCESS;
+      score++;
+      combo++;
+      sfxRescue();
+      addParticles(boat.targetX + 30, oceanTop - 20, 25, '#FFD700');
+      addParticles(boat.targetX + 30, oceanTop - 20, 15, '#FF6B6B');
+      addStars(boat.targetX + 30, oceanTop - 50);
+      message = {
+        text: combo >= 3 ? `🌟 太棒了！连救 ${combo} 人！` : '🎉 救援成功！',
+        timer: 2.5,
+        color: combo >= 3 ? '#FF6B6B' : '#27AE60'
+      };
+      // reset after celebration
+      setTimeout(() => {
+        if (state === SUCCESS) newRound();
+      }, 2500);
+    }
+  }
+
+  // update particles
+  for (const p of particles) {
+    p.x += p.vx;
+    p.y += p.vy;
+    p.vy += 0.08;
+    p.life -= p.decay;
+  }
+  particles = particles.filter(p => p.life > 0);
+
+  // update stars
+  for (const s of stars) {
+    s.timer += dt / 1000;
+    s.y -= 0.4;
+  }
+  stars = stars.filter(s => s.timer < 1.5);
+
+  // update message timer
+  if (message.timer > 0) {
+    message.timer -= dt / 1000;
+  }
+
+  // update input shake
+  if (input.dataset.shake === 'true' && Date.now() - Number(input.dataset.shakeTime) > 400) {
+    input.classList.remove('shake');
+    delete input.dataset.shake;
+  }
+}
+
+// ── main render ────────────────────────────────────────
+function render() {
+  const cw = W();
+  const ch = H();
+  const oceanTop = ch * 0.78;
+
+  ctx.clearRect(0, 0, cw, ch);
+
+  // sky gradient
+  const skyGrad = ctx.createLinearGradient(0, 0, 0, oceanTop);
+  skyGrad.addColorStop(0, '#87CEEB');
+  skyGrad.addColorStop(1, '#C5E8F7');
+  ctx.fillStyle = skyGrad;
+  ctx.fillRect(0, 0, cw, oceanTop);
+
+  // sun
+  drawSun();
+
+  // clouds — fixed positions with slight drift
+  const clouds = [
+    { x: cw * 0.12, y: ch * 0.15, s: 45 },
+    { x: cw * 0.35, y: ch * 0.08, s: 38 },
+    { x: cw * 0.65, y: ch * 0.18, s: 50 },
+    { x: cw * 0.90, y: ch * 0.12, s: 35 },
+    { x: cw * 0.25, y: ch * 0.28, s: 28 },
+    { x: cw * 0.78, y: ch * 0.30, s: 32 },
+  ];
+  const t = performance.now() * 0.0001;
+  for (const c of clouds) {
+    drawCloud(c.x + Math.sin(t + c.x) * 8, c.y, c.s);
+  }
+
+  // ocean
+  drawOcean();
+
+  // ── draw rescue boat ──
+  if (state === RESCUING || (state === SUCCESS && boat.x > -200)) {
+    drawBoat(boat.x, oceanTop - 10);
+  }
+
+  // ── draw parachute & pilot ──
+  const py = oceanTop * pilotRatio - 85;
+  const info = drawParachute(cw * 0.45, py, swayTimer);
+
+  // draw pilot below parachute
+  const pilotX = info.cx;
+  const pilotY = info.cy + info.pilotTop + 16;
+  drawPilot(pilotX, pilotY);
+
+  // ── draw particles ──
+  for (const p of particles) {
+    ctx.fillStyle = p.color;
+    ctx.globalAlpha = Math.max(0, p.life);
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.size * p.life, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+
+  // ── draw stars ──
+  drawStars();
+
+  // ── HUD ──
+  // score
+  ctx.fillStyle = 'rgba(255,255,255,0.85)';
+  roundRect(12, 10, 110, 36, 20);
+  ctx.fill();
+  ctx.strokeStyle = '#FF6B6B';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  ctx.fillStyle = '#333';
+  ctx.font = 'bold 18px "PingFang SC","Microsoft YaHei",sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText(`⭐ 得分: ${score}`, 24, 34);
+
+  // combo
+  if (combo >= 2) {
+    ctx.fillStyle = 'rgba(255,107,107,0.9)';
+    roundRect(cw - 120, 10, 108, 30, 18);
+    ctx.fill();
+    ctx.fillStyle = '#FFF';
+    ctx.font = 'bold 15px "PingFang SC","Microsoft YaHei",sans-serif';
+    ctx.textAlign = 'right';
+    ctx.fillText(`🔥 连救 ${combo} 人`, cw - 20, 30);
+  }
+
+  // central message
+  if (message.timer > 0) {
+    const alpha = Math.min(1, message.timer, message.timer * 2);
+    ctx.fillStyle = `rgba(255,255,255,${alpha * 0.9})`;
+    const mw = message.text.length * 16 + 40;
+    roundRect(cw / 2 - mw / 2, ch * 0.42, mw, 50, 25);
+    ctx.fill();
+    ctx.strokeStyle = message.color;
+    ctx.lineWidth = 3;
+    ctx.stroke();
+
+    ctx.fillStyle = message.color;
+    ctx.font = 'bold 22px "PingFang SC","Microsoft YaHei",sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(message.text, cw / 2, ch * 0.42 + 33);
+  }
+
+  // instruction hint
+  if (state === FALLING && message.timer <= 0) {
+    ctx.fillStyle = 'rgba(0,0,0,0.3)';
+    ctx.font = '14px "PingFang SC","Microsoft YaHei",sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('💡 算出数学题 → 输入答案 → 按【空格键】救援！', cw / 2, ch * 0.08);
+  }
+}
+
+// ── game loop ──────────────────────────────────────────
+let lastTime = performance.now();
+function loop(time) {
+  const dt = Math.min(time - lastTime, 50); // cap at 50ms
+  lastTime = time;
+  update(dt);
+  render();
+  requestAnimationFrame(loop);
+}
+
+// ── input handling ─────────────────────────────────────
+function submitAnswer() {
+  if (state !== FALLING && state !== SPLASH) return;
+  if (state === SPLASH) { newRound(); return; }
+
+  if (!problem) return;
+  const userAnswer = parseInt(input.value, 10);
+
+  if (isNaN(userAnswer)) {
+    shakeInput();
+    return;
+  }
+
+  if (userAnswer === problem.answer) {
+    // correct!
+    sfxCorrect();
+    state = RESCUING;
+    boat.x = -300;
+    boat.speed = 0;
+    input.disabled = true;
+    submitBtn.disabled = true;
+    message = { text: '✅ 正确！救生艇出发！', timer: 1.5, color: '#27AE60' };
+  } else {
+    // wrong — lenient: just shake and retry
+    sfxWrong();
+    shakeInput();
+    message = { text: '🤔 再想想～', timer: 1.2, color: '#E67E22' };
+  }
+}
+
+function shakeInput() {
+  input.classList.remove('shake');
+  void input.offsetWidth; // force reflow
+  input.classList.add('shake');
+  input.dataset.shake = 'true';
+  input.dataset.shakeTime = Date.now();
+  input.select();
+}
+
+input.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' || e.key === ' ') {
+    e.preventDefault();
+    submitAnswer();
+    return;
+  }
+  // allow only digits and control keys
+  const allowed = ['0','1','2','3','4','5','6','7','8','9','Backspace','Delete','ArrowLeft','ArrowRight','Tab','Enter','-',' '];
+  if (!allowed.includes(e.key) && !e.ctrlKey && !e.metaKey) {
+    e.preventDefault();
+  }
+});
+
+// prevent non-numeric input (including decimal points)
+input.addEventListener('input', () => {
+  input.value = input.value.replace(/[^0-9]/g, '').slice(0, 2);
+  if (input.dataset.shake === 'true') {
+    input.classList.remove('shake');
+    delete input.dataset.shake;
+  }
+});
+
+// prevent paste of non-numeric
+input.addEventListener('paste', (e) => {
+  e.preventDefault();
+  const text = (e.clipboardData || window.clipboardData).getData('text').replace(/[^0-9]/g, '').slice(0, 2);
+  input.value = text;
+});
+
+submitBtn.addEventListener('click', submitAnswer);
+
+// ── start ──────────────────────────────────────────────
+newRound();
+requestAnimationFrame(loop);
+input.focus();
+
+})();
+</script>
+</body>
+</html>
